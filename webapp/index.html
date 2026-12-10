@@ -476,7 +476,7 @@ try { const last = localStorage.getItem("pp-last"); if (last) { const o = JSON.p
 // ------------------------------------------------------------- Claude
 let sample = null;
 const claudeReady = (window.claude && typeof window.claude.use === "function")
-  ? window.claude.use("sample").then(s => (sample = s, s)).catch(() => null) : Promise.resolve(null);
+  ? Promise.race([window.claude.use("sample").then(s => (sample = s, s)).catch(() => null), new Promise(r => setTimeout(() => r(null), 4000))]) : Promise.resolve(null);
 const LOCAL_DESC = ["Turns your words, English or Chinese, into the terms patch notes use.", null, "Keeps changes in the same direction; drops boilerplate and opposite changes.", null,
   "The earliest comments that mention the change, with links to the original posts.", "Reads the numbers: which precedents show backlash, which were received calmly."];
 claudeReady.then(s => {
