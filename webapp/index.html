@@ -17,6 +17,7 @@
    LAYOUT laptop: console 7/12 beside the pipeline 5/12, briefing full width below; phone: console, pipeline, briefing stacked */
 :root{color-scheme:dark;--bg:#05080f;--panel:rgba(13,22,38,.8);--well:rgba(3,8,16,.62);--line:rgba(140,175,240,.16);--line2:rgba(140,175,240,.32);--grid:rgba(140,175,240,.08);--ink:#ebf2ff;--ink2:#aab8d4;--ink3:#8494b3;--blue:#3a9ef0;--blue-t:#7cc2ff;--orange:#f06a28;--orange-t:#ff9a63;--gold:#c4932c;--dim:#3a465e;--sans:Inter,-apple-system,"SF Pro Text","Segoe UI",Roboto,Arial,sans-serif;--wide:Saira,"Segoe UI",-apple-system,Arial,sans-serif}
 *{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
 html{background:var(--bg)}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 var(--sans);overflow-x:clip;-webkit-font-smoothing:antialiased}
 body::before{content:"";position:fixed;inset:0;z-index:-2;background:radial-gradient(1100px 560px at 78% -8%,rgba(58,158,240,.24),transparent 62%),radial-gradient(800px 480px at -8% 18%,rgba(240,106,40,.07),transparent 60%),var(--bg)}
@@ -371,6 +372,11 @@ const LEX = [
   [/性能|优化|帧数|卡顿|\bperformance|\bfps\b/i, ["performance", "fps", "optimization"], ["technical"], []],
   [/界面|菜单|\bui\b|\bmenu|\binterface/i, ["UI", "menu", "interface"], ["ui_ux"], []],
   [/剧情|故事|\bstory|\bnarrative/i, ["story", "narrative"], ["narrative"], []],
+  [/结局|\bending/i, ["ending", "endings", "epilogue", "final cutscene"], ["narrative"], []],
+  [/角色|人物|伙伴|同伴|\bcharacter|\bcompanion/i, ["character", "characters", "companion", "companions"], ["narrative", "content"], []],
+  [/坏结局|悲剧|死亡|死掉|杀死|\bdeath|\bdies|\bkilled|tragic|bad ending/i, ["death", "dies", "killed", "fate", "bad ending"], ["narrative"], []],
+  [/对话|台词|\bdialogue/i, ["dialogue", "dialog", "lines"], ["narrative"], []],
+  [/选择|分支|\bchoice|\bbranch/i, ["choice", "choices", "branching"], ["narrative"], []],
   [/聊天|社交|公会|好友|\bchat\b|\bguild/i, ["chat", "social", "guild"], ["social"], []],
   [/对战|\bpvp\b/i, ["PvP"], ["balance"], []],
   [/回滚|撤回|改回|恢复原样|\brevert|\brollback|roll back/i, ["reverted", "rollback", "restored"], [], ["revert"]],
@@ -481,7 +487,7 @@ const LOCAL_DESC = ["Turns your words, English or Chinese, into the terms patch 
   "The earliest comments that mention the change, with links to the original posts.", "Reads the numbers: which precedents show backlash, which were received calmly."];
 claudeReady.then(s => {
   if (s) { $("claudeState").textContent = "On: Claude reads, judges and codes"; return; }
-  $("useClaude").checked = false; $("useClaude").disabled = true; $("useClaude").closest(".switch").hidden = true;
+  $("claudeState").textContent = ""; $("useClaude").checked = false; $("useClaude").disabled = true; $("useClaude").closest(".switch").hidden = true;
   LOCAL_DESC.forEach((d, i) => { if (d) $("st" + i).querySelector(".desc").textContent = d; });
   $("q").placeholder = "e.g. 削弱最常用的武器, or Require players to link a PlayStation Network account";
   document.querySelector('label[for="q"] .opt').textContent = "English or Chinese";
