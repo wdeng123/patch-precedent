@@ -201,6 +201,14 @@ async function search(spec) {
 // all-MiniLM-L6-v2 (int8 ONNX) runs here in the browser; every single change was embedded offline and
 // stored as 384 sign bits (48 bytes). A query is scored against those bits: sum of (q - mean) * (+1 or -1).
 let SEM = null, semLoading = null;
+// Binary files; hosts that refuse .bin/.onnx get a base64 copy named <file>.b64.txt
+async function fetchBytes(url) {
+  try { const r = await fetch(url); if (r.ok) return new Uint8Array(await r.arrayBuffer()); } catch (e) {}
+  const r = await fetch(url + ".b64.txt"); if (!r.ok) throw new Error("missing " + url);
+  const bin = atob((await r.text()).trim()), out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
 const BERT_PUNCT = /[\p{P}\p{S}]/u;
 function bertTokens(text, vocab) {
   const clean = String(text || "").replace(/[\u0000\ufffd]|\p{Cc}/gu, " ").toLowerCase().normalize("NFD").replace(/\p{Mn}/gu, "");
@@ -237,12 +245,12 @@ async function loadSemantic() {
     postMessage({ type: "progress", label: "semantic", got: 0 });
     const [meta, bits, vocabText] = await Promise.all([
       fetch(C.base + "emb.json").then(r => r.json()),
-      fetch(C.base + "emb.bin").then(r => r.arrayBuffer()),
+      fetchBytes(C.base + "emb.bin"),
       fetch(root + "model/vocab.txt").then(r => r.text())]);
     const vocab = new Map(vocabText.split("\n").map((t, i) => [t.trim(), i]));
     if (typeof ort === "undefined") importScripts(root + "vendor/ort.wasm.min.js");
     ort.env.wasm.wasmPaths = root + "vendor/"; ort.env.wasm.numThreads = 1;
-    const session = await ort.InferenceSession.create(root + "model/minilm-q8.onnx", { executionProviders: ["wasm"] });
+    const session = await ort.InferenceSession.create(await fetchBytes(root + "model/minilm-q8.onnx"), { executionProviders: ["wasm"] });
     SEM = { meta, bits: new Uint8Array(bits), vocab, session, mean: Float32Array.from(meta.mean) };
     postMessage({ type: "progress", label: "semantic-ready", got: 1 });
     return SEM;
