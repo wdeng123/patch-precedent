@@ -253,7 +253,7 @@ footer{margin-top:36px;font-size:13px;color:var(--ink3)}
     <p class="pipe-sub" id="pipeSub">Six steps, about a minute or two with Claude on.</p>
     <ol class="steps" id="stepList">
       <li id="st0"><span class="num">01</span><div><b>Understand your change</b><span class="desc">Claude restates it in the words patch notes use.</span><span class="detail"></span></div></li>
-      <li id="st1"><span class="num">02</span><div><b>Search every single change</b><span class="desc">Every announcement from the corpus games, split into single lines.</span><span class="detail"></span></div></li>
+      <li id="st1"><span class="num">02</span><div><b>Search every single change</b><span class="desc">Matches by meaning and by keywords across every announcement, split into single lines.</span><span class="detail"></span></div></li>
       <li id="st2"><span class="num">03</span><div><b>Keep only true precedents</b><span class="desc">Same mechanism, same direction; lookalikes are dropped.</span><span class="detail"></span></div></li>
       <li id="st3"><span class="num">04</span><div><b>Gather the record</b><span class="desc">Thumbs on the post, reviews and players before and after, later reversals.</span><span class="detail"></span></div></li>
       <li id="st4"><span class="num">05</span><div><b>Read what players said</b><span class="desc">The earliest comments that mention the change, coded for stance and reason.</span><span class="detail"></span></div></li>
@@ -445,7 +445,10 @@ function wire() {
 function call(type, payload) {
   return new Promise((res, rej) => { const id = ++reqId; pending.set(id, { res, rej }); worker.postMessage({ id, type, ...payload }); });
 }
+let semState = "off";
 function progress(m) {
+  if (m.label === "semantic") { semState = "loading"; if (!running) setStatus("Corpus online, loading the language model…", "busy", "Model…"); return; }
+  if (m.label === "semantic-ready") { semState = "on"; corpusLine = corpusLine.replace(/(, meaning search on)?$/, ", meaning search on"); if (!running) setStatus(corpusLine, "on", "Online"); return; }
   if (initDone) return;
   const t = m.label === "index" ? (m.total ? `Building the search index… ${Math.round(100 * m.got / m.total)}%` : "Building the search index…") : `Loading ${m.label}… ${(m.got / 1e6).toFixed(1)} MB`;
   setStatus(t, "busy", m.label === "index" ? "Indexing…" : `${(m.got / 1e6).toFixed(0)} MB`);
@@ -463,6 +466,7 @@ const ready = (async () => {
   $("pipeSub").textContent = `Six steps over ${fmt(m.games)} Steam games and ${fmt(m.changes)} single changes.` + (sample ? " About a minute or two with Claude on." : " A few seconds.");
   drawTags(info.tags);
   $("go").disabled = false; $("go").textContent = "Find precedents";
+  call("semantic", {}).catch(() => { semState = "failed"; setStatus(corpusLine + ", keyword search only", "on", "Online"); });
   return info;
 })().catch(e => { setStatus("Could not load the corpus: " + e.message, "", "Offline"); $("go").textContent = "Corpus unavailable"; throw e; });
 
@@ -555,8 +559,11 @@ async function run() {
     }
     if (stopped) throw { code: "cancelled" };
     step(1, "active");
-    const res = await call("search", { spec: { ...spec, limit: full ? 25 : 16, max_per_game: full ? 3 : 2 } });
-    step(1, "done", `${res.results.length} candidate announcements from ${new Set(res.results.map(r => r.appid)).size} games`);
+    const ascii = text.replace(/[^\x00-\x7F]+/g, " ").trim();
+    const queryEn = full ? spec.english : (ascii.length >= 8 ? ascii : (spec.terms || []).slice(0, 8).join(", "));
+    if (semState === "loading") step(1, "active", "Loading the language model (first time only)…");
+    const res = await call("search", { spec: { ...spec, query_en: queryEn, limit: full ? 25 : 16, max_per_game: full ? 3 : 2 } });
+    step(1, "done", `${res.results.length} candidate announcements from ${new Set(res.results.map(r => r.appid)).size} games` + (res.semantic ? ", matched by meaning and keywords" : ", matched by keywords"));
     if (!res.results.length) { renderNone(text, "No announcement in the corpus uses these words. Try describing the change the way patch notes would."); return; }
     step(2, "active", full ? "Claude is reading the candidates…" : "");
     let picks = null;

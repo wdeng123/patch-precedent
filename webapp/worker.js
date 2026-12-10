@@ -126,7 +126,11 @@ function gameSimilarity(appid, profile) {
   return na && nb ? Math.round(1000 * dot / Math.sqrt(na * nb)) / 1000 : 0;
 }
 
-function search(spec) {
+async function search(spec) {
+  let sem = null;
+  if (spec.semantic !== false && spec.query_en) {
+    try { await loadSemantic(); sem = await semanticScores(spec.query_en, 1500); } catch (e) { sem = null; }
+  }
   const terms = spec.terms || [];
   const qtoks = tokens(spec.text).concat(...terms.map(t => tokens(t)));
   const phrases = terms.filter(p => String(p).trim().includes(" ")).map(p => String(p).toLowerCase());
@@ -141,13 +145,20 @@ function search(spec) {
       raw.set(i, (raw.get(i) || 0) + idf * f * (K1 + 1) / (f + K1 * (1 - B + B * dl / C.avgdl)));
     }
   }
+  const semMap = new Map();
+  if (sem && sem.length) {
+    const hi = sem[0][1], lo = sem[sem.length - 1][1];
+    for (const [i, s] of sem) { semMap.set(i, (s - lo) / ((hi - lo) || 1)); if (!raw.has(i)) raw.set(i, 0); }
+  }
   if (!raw.size) return { results: [], note: "no word of the query appears in the corpus" };
   let top = 0; for (const v of raw.values()) if (v > top) top = v;
+  top = top || 1;
   const scored = [];
+  const wKey = semMap.size ? 0.5 : 1, wSem = semMap.size ? 0.9 : 0;
   for (const [i, s] of raw) {
     const r = C.ch.rows[i], u = C.U[r[0]];
     if (exclude.has(u.appid)) continue;
-    let sc = s / top;
+    let sc = wKey * s / top + wSem * (semMap.get(i) || 0);
     const low = r[2].toLowerCase();
     sc += Math.min(0.4, 0.2 * phrases.filter(p => low.includes(p)).length);
     if (kb && (kb & r[3])) sc += 0.25;
@@ -183,7 +194,82 @@ function search(spec) {
     seen.set(p.appid, (seen.get(p.appid) || 0) + 1); out.push(p);
     if (out.length >= limit) break;
   }
-  return { results: out };
+  return { results: out, semantic: !!semMap.size };
+}
+
+// ------------------------------------------------------------------ semantic search (English)
+// all-MiniLM-L6-v2 (int8 ONNX) runs here in the browser; every single change was embedded offline and
+// stored as 384 sign bits (48 bytes). A query is scored against those bits: sum of (q - mean) * (+1 or -1).
+let SEM = null, semLoading = null;
+const BERT_PUNCT = /[\p{P}\p{S}]/u;
+function bertTokens(text, vocab) {
+  const clean = String(text || "").replace(/[\u0000\ufffd]|\p{Cc}/gu, " ").toLowerCase().normalize("NFD").replace(/\p{Mn}/gu, "");
+  const words = [];
+  for (const w of clean.split(/\s+/)) {
+    if (!w) continue;
+    let cur = "";
+    for (const ch of w) {
+      if (BERT_PUNCT.test(ch) || /[\u4e00-\u9fff]/.test(ch)) { if (cur) words.push(cur); words.push(ch); cur = ""; } else cur += ch;
+    }
+    if (cur) words.push(cur);
+  }
+  const ids = [101];
+  for (const w of words) {
+    if (w.length > 100) { ids.push(100); continue; }
+    let start = 0; const sub = [];
+    while (start < w.length) {
+      let end = w.length, found = null;
+      while (start < end) { const piece = (start ? "##" : "") + w.slice(start, end); if (vocab.has(piece)) { found = vocab.get(piece); break; } end--; }
+      if (found == null) { sub.length = 0; sub.push(100); break; }
+      sub.push(found); start = end;
+    }
+    ids.push(...sub);
+    if (ids.length >= 127) break;
+  }
+  ids.length = Math.min(ids.length, 127); ids.push(102);
+  return ids;
+}
+async function loadSemantic() {
+  if (SEM) return SEM;
+  if (semLoading) return semLoading;
+  semLoading = (async () => {
+    const root = new URL("../", C.base).href;
+    postMessage({ type: "progress", label: "semantic", got: 0 });
+    const [meta, bits, vocabText] = await Promise.all([
+      fetch(C.base + "emb.json").then(r => r.json()),
+      fetch(C.base + "emb.bin").then(r => r.arrayBuffer()),
+      fetch(root + "model/vocab.txt").then(r => r.text())]);
+    const vocab = new Map(vocabText.split("\n").map((t, i) => [t.trim(), i]));
+    if (typeof ort === "undefined") importScripts(root + "vendor/ort.wasm.min.js");
+    ort.env.wasm.wasmPaths = root + "vendor/"; ort.env.wasm.numThreads = 1;
+    const session = await ort.InferenceSession.create(root + "model/minilm-q8.onnx", { executionProviders: ["wasm"] });
+    SEM = { meta, bits: new Uint8Array(bits), vocab, session, mean: Float32Array.from(meta.mean) };
+    postMessage({ type: "progress", label: "semantic-ready", got: 1 });
+    return SEM;
+  })().catch(e => { semLoading = null; throw e; });
+  return semLoading;
+}
+async function embedQuery(text) {
+  const S = SEM, ids = bertTokens(text, S.vocab), n = ids.length;
+  const t = (a) => new ort.Tensor("int64", BigInt64Array.from(a.map(BigInt)), [1, n]);
+  const out = await S.session.run({ input_ids: t(ids), attention_mask: t(ids.map(() => 1)), token_type_ids: t(ids.map(() => 0)) });
+  const h = out.last_hidden_state.data, q = new Float32Array(384);
+  for (let i = 0; i < n; i++) for (let d = 0; d < 384; d++) q[d] += h[i * 384 + d] / n;
+  let norm = 0; for (let d = 0; d < 384; d++) norm += q[d] * q[d]; norm = Math.sqrt(norm) || 1;
+  for (let d = 0; d < 384; d++) q[d] = q[d] / norm - S.mean[d];
+  return q;
+}
+async function semanticScores(text, k) {
+  const S = SEM, q = await embedQuery(text), N = S.meta.n, B = S.bits;
+  const table = new Float32Array(48 * 256);  // partial sums for each byte position and byte value
+  for (let j = 0; j < 48; j++) for (let b = 0; b < 256; b++) {
+    let s = 0; for (let x = 0; x < 8; x++) s += (b & (128 >> x)) ? q[8 * j + x] : -q[8 * j + x];
+    table[j * 256 + b] = s;
+  }
+  const scores = new Float32Array(N);
+  for (let i = 0; i < N; i++) { let s = 0, o = i * 48; for (let j = 0; j < 48; j++) s += table[j * 256 + B[o + j]]; scores[i] = s; }
+  const idx = Array.from({ length: N }, (_, i) => i).sort((a, b) => scores[b] - scores[a]).slice(0, k);
+  return idx.map(i => [i, scores[i]]);
 }
 
 // ------------------------------------------------------------------ evidence
@@ -328,7 +414,8 @@ onmessage = async (e) => {
   try {
     let result;
     if (m.type === "init") { result = await init(m.base); C.base = m.base; }
-    else if (m.type === "search") result = search(m.spec);
+    else if (m.type === "search") result = await search(m.spec);
+    else if (m.type === "semantic") { await loadSemantic(); result = true; }
     else if (m.type === "evidence") result = await evidence(m.picks, m.terms);
     postMessage({ id: m.id, result });
   } catch (err) { postMessage({ id: m.id, error: String(err && err.message || err) }); }
