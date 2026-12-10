@@ -1,0 +1,5 @@
+{"text": "Require players to link an external platform account (like a PlayStation Network or publisher account) to keep playing online",
+ "terms": ["PlayStation Network", "PSN", "account linking", "link your account", "linked account", "account", "sign in", "log in", "required", "requirement", "EA account", "Starbreeze account", "Nebula", "always online", "online connection"],
+ "kinds": ["online"], "directions": ["restrict", "add"],
+ "game_tags": ["Online Co-Op", "PvE", "Shooter", "Multiplayer", "Action"],
+ "limit": 25, "max_per_game": 3, "updates_only": false}

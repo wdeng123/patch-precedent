@@ -1,0 +1,13 @@
+{
+  "name": "wdeng123-plugins",
+  "owner": { "name": "Velen (wdeng123)" },
+  "metadata": { "description": "Plugins from Coding for Media Studies, Fall 2026." },
+  "plugins": [
+    {
+      "name": "patch-precedent",
+      "source": "./",
+      "description": "Look up how changes like the one you plan to ship landed in other games.",
+      "version": "0.1.0"
+    }
+  ]
+}

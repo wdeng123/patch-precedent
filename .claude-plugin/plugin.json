@@ -1,0 +1,7 @@
+{
+  "name": "patch-precedent",
+  "version": "0.1.0",
+  "description": "Before you ship a game change, see how comparable changes landed in other games: player reactions and reasons, sentiment and activity before and after, walk-backs, and how studios handled them.",
+  "author": { "name": "Velen (wdeng123)" },
+  "keywords": ["games", "patch notes", "player feedback", "steam", "media studies"]
+}

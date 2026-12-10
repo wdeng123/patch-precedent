@@ -1,0 +1,36 @@
+[h2]Final Boss balance adjustments[/h2]
+[b]The following adjustments have been made to the final boss of “SHADOW OF THE ERDTREE”:[/b]
+[list][*] Changed the action pattern when the battle starts.
+[*] Adjusted some attack moves.
+[*] Decreased the damage of some attacks.
+[*] Decreased stamina damage of some attacks.
+[*] Decreased the attack range of some non-weapon-based attacks.
+[*] Improved the visibility of some attack effects.[/list]
+ 
+[h2]PvP-exclusive balance adjustments[/h2]
+[h3]Equipment[/h3]
+[list][*] Decreased the damage of Backhand Blades against other players. (The Smithscript Cirque's throwing attacks are not affected by this change)
+[*] Decreased the damage of Spears’ dual wield attacks against other players.
+[*] The “Spread Crossbow” weapon will no longer cause the headshot damage motion when hitting another player.[/list]
+ 
+[h3]Skill[/h3]
+[list][*] [b]Scattershot Throw:[/b] Decreased damage against other players. This skill will no longer cause the headshot damage motion when hitting another player.
+[*] [b]Weed Cutter:[/b] Decreased the poise value of follow-up attacks when using this skill against other players.[/list]
+ 
+[h2]General balance adjustments[/h2]
+[h3]Equipment[/h3]
+[list]
+[*] Increased the attack speed of the uncharged version of the first heavy attack for the following weapon types: Dagger / Throwing Blade / Straight Sword.
+[*] [b]Hand-to-Hand Arts weapon type:[/b]
+- Increased damage.
+- Shortened the recovery time between some normal attacks and follow-up attacks.
+[*] [b]Colossal Sword weapon type:[/b]
+- Increased the move distance when attacking.
+- Increased the speed of the first normal attack.
+[*] [b]Backhand Blade weapon type:[/b] Decreased the attack speed of normal attacks from a crouching position.
+[/list]
+[h3][b]Bug Fixes and other changes[/b][/h3]
+[list][*] Fixed a bug that prevented some spells and incantations from causing damage while under the effect of some skills and items.
+[*] Corrected some text in certain languages.[/list]
+[b]The adjustments in this section do not affect single-player or cooperative play.[/b]
+[img]{STEAM_CLAN_IMAGE}/41005067/403fddc787743ea47930b07f54f8c512f5117251.png[/img]

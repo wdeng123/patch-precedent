@@ -1,0 +1,335 @@
+// Patch Precedent search worker: loads the corpus, builds a BM25 index over single changes,
+// answers search and evidence requests. Mirrors engine/corpus.py and engine/evidence.py.
+"use strict";
+const K1 = 1.2, B = 0.75, DAY = 86400;
+const STOP = new Set(("a an the and or of to in on for with without by from at as is are was were be been being " +
+  "this that these those it its into than then there their they them we our you your he she his her " +
+  "will would can could should may might must not no yes do does did done has have had having " +
+  "also only just so very more most less least much many some any all each every other such same own " +
+  "when while where which who whom whose what why how about above after again against before below between " +
+  "during over under until up down out off once here further both few nor too s t don now i me my " +
+  "update updates patch patches version notes note fixed fix fixes issue issues bug bugs game players player").split(/\s+/));
+const SUFFIXES = [["ies", "y"], ["sses", "ss"], ["ness", ""], ["ments", "ment"], ["ing", ""], ["ed", ""], ["es", ""], ["s", ""]];
+function stem(w) {
+  if (w.length <= 4 || /^\d+$/.test(w)) return w;
+  for (const [suf, rep] of SUFFIXES) {
+    if (w.endsWith(suf) && w.length - suf.length >= 3) {
+      let base = w.slice(0, -suf.length) + rep;
+      if ((suf === "ing" || suf === "ed") && base.length >= 2 && base[base.length - 1] === base[base.length - 2] && !"ls".includes(base[base.length - 1])) base = base.slice(0, -1);
+      return base;
+    }
+  }
+  return w;
+}
+const WORD = /[a-z0-9][a-z0-9'+\-]*/g;
+function tokens(text, keepStop) {
+  const out = [];
+  const m = String(text || "").toLowerCase().replace(/’/g, "'").match(WORD) || [];
+  for (let w of m) {
+    w = w.replace(/^['\-+]+|['\-+]+$/g, "");
+    if (!w || (!keepStop && STOP.has(w))) continue;
+    out.push(stem(w));
+  }
+  return out;
+}
+const GENERIC = new Set(tokens("increased decreased reduced added removed adjusted changed improved attack attacks damage " +
+  "time range speed weapon weapons following some certain player players enemy enemies effect effects recovery skill skills " +
+  "value values amount type types normal issue game general balance adjustment adjustments change changes pvp exclusive " +
+  "equipment upward downward misc other improvement improvements note notes system systems"));
+const COMMENT_GENERIC = new Set(tokens("like keep play playing get make want need think good bad time even still really people " +
+  "thing things way going one also now new just know see say said would could should alway always heard fans due"));
+const NAME_RE = /(?:\b[A-Z][\w'’\-]+(?:\s+(?:of|the|and|de|du|la|von|to)\s+[A-Z][\w'’\-]+|\s+[A-Z][\w'’\-]+)*)|\b[A-Z]{2,}\b/g;
+const VERBS = new Set("Increased Decreased Reduced Added Removed Adjusted Changed Improved Fixed The A An This These Players Player We It In On For When If All Some Now New".split(" "));
+const WALKBACK_RE = /\b(?:revert\w*|roll(?:ed|ing)? back|rollback|restor\w+|undo\w*|undid|no longer|remov\w*|reduc\w*|lower\w*|optional|toggle|again|returned?|back to)\b/i;
+const FEEDBACK_RE = /\b(?:based on (?:your |community |player )?feedback|we(?:'|’| ha)ve heard|we heard you|you asked|thanks to your feedback|listening to|after reading|community feedback|player feedback)\b/i;
+
+let C = null;
+const commentCache = new Map();
+
+async function fetchJSON(url, label) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(label + ": HTTP " + res.status);
+  if (!res.body) return res.json();
+  const reader = res.body.getReader();
+  const chunks = []; let got = 0, last = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value); got += value.length;
+    if (got - last > 500000) { last = got; postMessage({ type: "progress", label, got }); }
+  }
+  const buf = new Uint8Array(got); let o = 0;
+  for (const c of chunks) { buf.set(c, o); o += c.length; }
+  return JSON.parse(new TextDecoder().decode(buf));
+}
+
+async function init(base) {
+  const [games, ups, ch, months, players, meta] = await Promise.all([
+    fetchJSON(base + "games.json", "games"), fetchJSON(base + "updates.json", "announcements"),
+    fetchJSON(base + "changes.json", "changes"), fetchJSON(base + "months.json", "reviews"),
+    fetchJSON(base + "players.json", "players"), fetchJSON(base + "meta.json", "meta")]);
+  postMessage({ type: "progress", label: "index", got: 0 });
+  const col = Object.fromEntries(ups.cols.map((c, i) => [c, i]));
+  const U = ups.rows.map(r => ({ gid: r[col.gid], appid: r[col.appid], date: r[col.date], ts: r[col.ts], title: r[col.title],
+    type: r[col.type], is_update: !!r[col.is_update], up: r[col.up], down: r[col.down], comments: r[col.comments],
+    topic: r[col.topic], handling: ch.handling.filter((h, i) => r[col.handling] & (1 << i)) }));
+  const byGid = new Map(U.map((u, i) => [u.gid, i]));
+  const G = new Map(games.map(g => [g.appid, g]));
+  const N = ch.rows.length;
+  const docLen = new Uint16Array(N), postings = new Map(), df = new Map();
+  for (let i = 0; i < N; i++) {
+    const r = ch.rows[i];
+    const toks = tokens(r[2]).concat(tokens(ch.heads[r[1]]).slice(0, 10));
+    docLen[i] = Math.min(toks.length, 65535);
+    const tf = new Map();
+    for (const t of toks) tf.set(t, (tf.get(t) || 0) + 1);
+    for (const [t, f] of tf) {
+      let p = postings.get(t); if (!p) { p = []; postings.set(t, p); }
+      p.push(i, f); df.set(t, (df.get(t) || 0) + 1);
+    }
+    if (i % 20000 === 0) postMessage({ type: "progress", label: "index", got: i, total: N });
+  }
+  let sum = 0; for (let i = 0; i < N; i++) sum += docLen[i];
+  const idf = new Map();
+  for (const [t, d] of df) idf.set(t, Math.log(1 + (N - d + 0.5) / (d + 0.5)));
+  // per-game change lists, for walk-backs
+  const byApp = new Map();
+  for (let i = 0; i < N; i++) {
+    const a = U[ch.rows[i][0]].appid;
+    let l = byApp.get(a); if (!l) { l = []; byApp.set(a, l); } l.push(i);
+  }
+  // tag vocabulary, most common first
+  const tagCount = new Map();
+  for (const g of games) for (const t of Object.keys(g.tags || {})) tagCount.set(t, (tagCount.get(t) || 0) + 1);
+  const tagList = [...tagCount.entries()].sort((a, b) => b[1] - a[1]).map(e => e[0]);
+  C = { G, U, byGid, ch, N, docLen, avgdl: sum / N, postings, idf, byApp, months, players, meta, gameDf: new Map() };
+  return { meta, games: games.map(g => ({ appid: g.appid, name: g.name, tags: Object.keys(g.tags || {}).slice(0, 6) })), tags: tagList };
+}
+
+function kindBits(names) { let b = 0; for (const n of names || []) { const i = C.ch.kinds.indexOf(n); if (i >= 0) b |= 1 << i; } return b; }
+function kindNames(bits) { return C.ch.kinds.filter((k, i) => bits & (1 << i)); }
+function dirName(code) { return code ? C.ch.dirs[code - 1] : null; }
+function changeObj(i) {
+  const r = C.ch.rows[i], u = C.U[r[0]];
+  return { id: i, gid: u.gid, appid: u.appid, date: u.date, ts: u.ts, heading: C.ch.heads[r[1]], text: r[2],
+    kinds: kindNames(r[3]), direction: dirName(r[4]), is_fix: !!(r[5] & 1), is_planned: !!(r[5] & 2) };
+}
+
+function gameSimilarity(appid, profile) {
+  if (!profile || !profile.length) return null;
+  const g = C.G.get(appid); if (!g || !g.tags) return null;
+  const gt = new Map(Object.entries(g.tags).map(([k, v]) => [k.toLowerCase(), v]));
+  const pt = new Map(profile.map((t, i) => [String(t).toLowerCase(), 1 - 0.04 * i]));
+  let dot = 0, na = 0, nb = 0;
+  for (const [t, w] of pt) { dot += w * (gt.get(t) || 0); na += w * w; }
+  for (const v of gt.values()) nb += v * v;
+  return na && nb ? Math.round(1000 * dot / Math.sqrt(na * nb)) / 1000 : 0;
+}
+
+function search(spec) {
+  const terms = spec.terms || [];
+  const qtoks = tokens(spec.text).concat(...terms.map(t => tokens(t)));
+  const phrases = terms.filter(p => String(p).trim().includes(" ")).map(p => String(p).toLowerCase());
+  const kb = kindBits(spec.kinds), dirs = new Set((spec.directions || []).map(d => C.ch.dirs.indexOf(d) + 1));
+  const exclude = new Set(spec.exclude_appids || []);
+  const raw = new Map();
+  for (const t of new Set(qtoks)) {
+    const idf = C.idf.get(t); if (!idf) continue;
+    const p = C.postings.get(t);
+    for (let k = 0; k < p.length; k += 2) {
+      const i = p[k], f = p[k + 1], dl = C.docLen[i];
+      raw.set(i, (raw.get(i) || 0) + idf * f * (K1 + 1) / (f + K1 * (1 - B + B * dl / C.avgdl)));
+    }
+  }
+  if (!raw.size) return { results: [], note: "no word of the query appears in the corpus" };
+  let top = 0; for (const v of raw.values()) if (v > top) top = v;
+  const scored = [];
+  for (const [i, s] of raw) {
+    const r = C.ch.rows[i], u = C.U[r[0]];
+    if (exclude.has(u.appid)) continue;
+    let sc = s / top;
+    const low = r[2].toLowerCase();
+    sc += Math.min(0.4, 0.2 * phrases.filter(p => low.includes(p)).length);
+    if (kb && (kb & r[3])) sc += 0.25;
+    if (dirs.size && dirs.has(r[4])) sc += 0.15;
+    if (r[5] & 1) sc *= 0.3;
+    if (r[5] & 2) sc *= 0.8;
+    scored.push([sc, i]);
+  }
+  scored.sort((a, b) => b[0] - a[0]);
+  const byU = new Map();
+  for (const [sc, i] of scored.slice(0, 4000)) {
+    const ui = C.ch.rows[i][0];
+    let l = byU.get(ui); if (!l) { l = []; byU.set(ui, l); } l.push([sc, i]);
+  }
+  const profile = spec.game_tags || [];
+  const thr = spec.similar_threshold || 0.45;
+  const precs = [];
+  for (const [ui, hits] of byU) {
+    hits.sort((a, b) => b[0] - a[0]);
+    const best = hits[0][0];
+    const keep = hits.filter(h => h[0] >= 0.6 * best).slice(0, 4);
+    const u = C.U[ui];
+    const sim = gameSimilarity(u.appid, profile);
+    precs.push({ gid: u.gid, appid: u.appid, game: C.G.get(u.appid).name, title: u.title, date: u.date, event_type: u.type,
+      score: Math.round(1000 * (best + 0.05 * Math.min(3, keep.length - 1))) / 1000, game_similarity: sim,
+      group: sim == null ? "all" : (sim >= thr ? "similar_games" : "other_games"),
+      matched: keep.map(([sc, i]) => ({ ...changeObj(i), score: Math.round(sc * 1000) / 1000 })) });
+  }
+  precs.sort((a, b) => b.score - a.score);
+  const perGame = spec.max_per_game || 3, limit = spec.limit || 30, seen = new Map(), out = [];
+  for (const p of precs) {
+    if ((seen.get(p.appid) || 0) >= perGame) continue;
+    seen.set(p.appid, (seen.get(p.appid) || 0) + 1); out.push(p);
+    if (out.length >= limit) break;
+  }
+  return { results: out };
+}
+
+// ------------------------------------------------------------------ evidence
+function monthShift(ym, k) {
+  let y = +ym.slice(0, 4), m = +ym.slice(5, 7) + k;
+  while (m > 12) { y++; m -= 12; } while (m < 1) { y--; m += 12; }
+  return y + "-" + String(m).padStart(2, "0");
+}
+function reviewWindow(appid, date) {
+  const rows = C.months[appid] || C.months[String(appid)];
+  if (!rows || !rows.length) return null;
+  const map = new Map(rows.map(r => [r[0], [r[1], r[2]]]));
+  const ym = date.slice(0, 7), day = +date.slice(8, 10);
+  const bm = monthShift(ym, -1), am = day <= 10 ? ym : monthShift(ym, 1);
+  const stat = m => { const [up, down] = map.get(m) || [0, 0], n = up + down; return { month: m, up, down, n, positive: n ? Math.round(10000 * up / n) / 10000 : null }; };
+  const b = stat(bm), a = stat(am), series = [];
+  for (let k = -6; k <= 6; k++) { const m = monthShift(ym, k), [up, down] = map.get(m) || [0, 0]; series.push([m, up, down]); }
+  const out = { before: b, after: a, series };
+  if (b.positive != null && a.positive != null) out.delta_positive_pts = Math.round(1000 * (a.positive - b.positive)) / 10;
+  if (b.n && a.n) out.volume_ratio = Math.round(100 * a.n / b.n) / 100;
+  return out;
+}
+function playerWindow(appid, date) {
+  const rows = C.players[appid] || C.players[String(appid)];
+  if (!rows || !rows.length) return null;
+  const pts = new Map(rows.map(r => [r[0], r[1]]));
+  const d0 = Date.parse(date + "T00:00:00Z");
+  const mean = (lo, hi) => { const v = []; for (let k = lo; k <= hi; k++) { const d = new Date(d0 + k * 864e5).toISOString().slice(0, 10); if (pts.has(d)) v.push(pts.get(d)); } return v.length ? Math.round(v.reduce((a, b) => a + b, 0) / v.length) : null; };
+  const b = mean(-14, -1), a = mean(0, 13), later = mean(28, 56);
+  const out = { before_14d: b, after_14d: a, days_28_56: later };
+  if (b) { if (a != null) out.after_change_pct = Math.round(1000 * (a - b) / b) / 10; if (later != null) out.later_change_pct = Math.round(1000 * (later - b) / b) / 10; }
+  return out;
+}
+function distinctive(text, k) {
+  const toks = [...new Set(tokens(text))].filter(t => t.length > 2);
+  toks.sort((a, b) => (C.idf.get(b) || 0) - (C.idf.get(a) || 0));
+  return toks.slice(0, k);
+}
+function namesIn(text) {
+  const out = new Set();
+  for (const m of String(text || "").matchAll(NAME_RE)) {
+    const words = m[0].split(/\s+/).filter(w => !VERBS.has(w));
+    if (words.length) for (const t of tokens(words.join(" "))) if (!GENERIC.has(t) && t.length > 2) out.add(t);
+  }
+  return out;
+}
+function gameDf(appid) {
+  if (C.gameDf.has(appid)) return C.gameDf.get(appid);
+  const df = new Map(), list = C.byApp.get(appid) || [];
+  for (const i of list) { const r = C.ch.rows[i]; for (const t of new Set(tokens(r[2]).concat(tokens(C.ch.heads[r[1]])))) df.set(t, (df.get(t) || 0) + 1); }
+  const v = { df, n: Math.max(list.length, 1) }; C.gameDf.set(appid, v); return v;
+}
+function walkbacks(u, matched) {
+  let names = new Set(), keys = new Set();
+  for (const c of matched) {
+    for (const t of namesIn(c.text)) names.add(t);
+    const lastHead = (c.heading || "").split(">").pop();
+    for (const t of namesIn(lastHead)) names.add(t);
+    for (const t of distinctive(c.text, 8)) if (!GENERIC.has(t)) keys.add(t);
+  }
+  const { df, n } = gameDf(u.appid);
+  names = new Set([...names].filter(t => (df.get(t) || 0) / n <= 0.02));
+  keys = new Set([...keys].filter(t => (df.get(t) || 0) / n <= 0.05));
+  if (!names.size && !keys.size) return [];
+  const t0 = u.ts || 0, out = [];
+  for (const i of C.byApp.get(u.appid) || []) {
+    const r = C.ch.rows[i], v = C.U[r[0]];
+    if (!v.ts || v.ts <= t0 || v.ts > t0 + 540 * DAY || (r[5] & 1)) continue;
+    const ctoks = new Set(tokens(r[2]).concat(tokens(C.ch.heads[r[1]])));
+    const nameHit = [...names].filter(t => ctoks.has(t));
+    const overlap = new Set([...[...keys].filter(t => ctoks.has(t)), ...nameHit]);
+    if (!nameHit.length || overlap.size < 2) continue;
+    const wb = WALKBACK_RE.test(r[2]) || [2, 4, 6].includes(r[4]);  // loosen, remove, revert
+    const fb = FEEDBACK_RE.test(r[2]);
+    if (!(wb || fb)) continue;
+    out.push({ date: v.date, days_later: Math.round((v.ts - t0) / DAY), text: r[2].slice(0, 400), heading: C.ch.heads[r[1]],
+      update_title: v.title, url: "https://store.steampowered.com/news/app/" + v.appid + "/view/" + v.gid,
+      overlap: [...overlap].sort(), reads_like_reversal: wb, cites_feedback: fb, score: overlap.size + (wb ? 1 : 0) + (fb ? 1 : 0) });
+  }
+  out.sort((a, b) => b.score - a.score || a.days_later - b.days_later);
+  return out.slice(0, 5);
+}
+function confounders(u) {
+  const out = [];
+  for (const v of C.U) {
+    if (v.appid !== u.appid || v.gid === u.gid || !v.ts) continue;
+    if (u.ts - 14 * DAY <= v.ts && v.ts <= u.ts + 30 * DAY)
+      out.push({ date: v.date, title: v.title, type: v.type, url: "https://store.steampowered.com/news/app/" + v.appid + "/view/" + v.gid });
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+async function commentsFor(u, keyTokens, limit) {
+  if (!u.topic) return { available: false, reason: "no comment thread" };
+  const files = C.meta.comment_files || [];
+  if (!files.includes(String(u.appid))) return { available: false, reason: "comments not collected for this game", comment_total: u.comments };
+  let threads = commentCache.get(u.appid);
+  if (!threads) { threads = await fetchJSON(C.base + "c_" + u.appid + ".json", "comments"); commentCache.set(u.appid, threads); }
+  const rows = threads[u.topic];
+  if (!rows) return { available: false, reason: "not collected", comment_total: u.comments };
+  const keys = new Set(keyTokens), hits = [];
+  let early = 0;
+  for (const [pos, ts, id, text] of rows) {
+    if (ts && u.ts && ts - u.ts <= 3 * DAY) early++;
+    const toks = new Set(tokens(text));
+    const matched = [...keys].filter(k => toks.has(k));
+    if (matched.length) hits.push({ id, pos, date: ts ? new Date(ts * 1000).toISOString().slice(0, 10) : null, text,
+      url: "https://steamcommunity.com/app/" + u.appid + "/eventcomments/" + u.topic + "/?ctp=" + (Math.floor(pos / 15) + 1) + "#c" + id, matched });
+  }
+  return { available: true, comment_total: u.comments, fetched: rows.length, fetched_within_3_days: early, mentioning: hits.length,
+    key_terms: [...keys].sort(), comments: hits.slice(0, limit),
+    note: "earliest comments, oldest first; most react to reading the notes, not to playing" };
+}
+async function evidence(picks, terms) {
+  const out = [];
+  for (const p of picks) {
+    const ui = C.byGid.get(p.gid); if (ui == null) continue;
+    const u = C.U[ui], g = C.G.get(u.appid) || {};
+    const matched = (p.change_ids || []).map(changeObj);
+    const key = new Set();
+    for (const t of terms || []) for (const k of tokens(t)) key.add(k);
+    for (const c of matched) for (const k of distinctive(c.text, 5)) key.add(k);
+    for (const k of COMMENT_GENERIC) key.delete(k);
+    const share = u.up + u.down ? Math.round(10000 * u.down / (u.up + u.down)) / 10000 : null;
+    const median = g.median_down;
+    out.push({ gid: u.gid, appid: u.appid, game: g.name, title: u.title, date: u.date, event_type: u.type,
+      url: "https://store.steampowered.com/news/app/" + u.appid + "/view/" + u.gid,
+      thread_url: u.topic ? "https://steamcommunity.com/app/" + u.appid + "/eventcomments/" + u.topic + "/" : null,
+      game_tags: Object.keys(g.tags || {}).slice(0, 8),
+      matched: matched.map(c => ({ id: c.id, heading: c.heading, text: c.text, kinds: c.kinds, direction: c.direction })),
+      handling_in_announcement: u.handling,
+      announcement_votes: { up: u.up, down: u.down, down_share: share, game_median_down_share: median,
+        vs_game_median: share && median ? Math.round(100 * share / median) / 100 : null },
+      reviews: reviewWindow(u.appid, u.date), players: playerWindow(u.appid, u.date),
+      comments: await commentsFor(u, [...key], p.comment_limit || 40),
+      same_window_events: confounders(u), possible_walkbacks: walkbacks(u, matched) });
+  }
+  return out;
+}
+
+onmessage = async (e) => {
+  const m = e.data;
+  try {
+    let result;
+    if (m.type === "init") { result = await init(m.base); C.base = m.base; }
+    else if (m.type === "search") result = search(m.spec);
+    else if (m.type === "evidence") result = await evidence(m.picks, m.terms);
+    postMessage({ id: m.id, result });
+  } catch (err) { postMessage({ id: m.id, error: String(err && err.message || err) }); }
+};

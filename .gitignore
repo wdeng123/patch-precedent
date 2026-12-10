@@ -1,0 +1,7 @@
+data/raw/
+data/*.tgz
+__pycache__/
+*.pyc
+scratch/
+reports/
+data/corpus/

@@ -1,0 +1,25 @@
+# Patch Precedent corpus, batch 1.
+# One Steam appid per line; text after # is a note.
+# Chosen for spread of genres and of change types (balance, difficulty,
+# monetization, online requirements, content removal, performance, mods),
+# and including games whose updates were mostly well received, so the
+# corpus is not only famous disasters.
+
+1245620   # ELDEN RING - souls-like action RPG; boss and weapon balance, DLC difficulty
+1091500   # Cyberpunk 2077 - open-world RPG; 2.0 overhaul of skills, police, armor
+275850    # No Man's Sky - space survival; large free updates (NEXT, Worlds)
+413150    # Stardew Valley - farming sim; content patches, mostly welcomed (baseline)
+553850    # HELLDIVERS 2 - co-op live-service shooter; PSN account requirement, weapon nerfs
+1172470   # Apex Legends - free-to-play battle royale; battle pass payment change, reverted
+1085660   # Destiny 2 - looter shooter; content vaulting, expansion pricing
+1142710   # Total War: WARHAMMER III - strategy; DLC price backlash, compensation
+377160    # Fallout 4 - single-player RPG; next-gen update broke mods, downpatching
+949230    # Cities: Skylines II - city builder; performance, refunded DLC
+1086940   # Baldur's Gate 3 - CRPG; large patches, new features
+632360    # Risk of Rain 2 - roguelike; DLC-era update broke the game, legacy branch
+381210    # Dead by Daylight - asymmetric multiplayer; frequent balance controversies
+238960    # Path of Exile - ARPG; league balance overhauls
+548430    # Deep Rock Galactic - co-op shooter; season changes, mostly welcomed
+1172620   # Sea of Thieves - PvPvE; optional PvE servers (Safer Seas)
+1272080   # PAYDAY 3 - co-op shooter; always-online launch, offline mode
+1030300   # Hollow Knight: Silksong - action platformer; early difficulty patches
