@@ -9,10 +9,12 @@ it back, and how it was announced. It ends with the minefields, what players acc
 
 ## Use it now
 
-- **In the browser (easiest):** open https://wdeng123.github.io/patch-precedent/ . Type the change in
-  English or Chinese and press Find precedents. No account, no install. The page reads your words, searches
-  every single change in the corpus, keeps the ones in the same direction, and shows the record: thumbs on
-  the announcement, reviews and players before and after, later reversals, and what players said.
+- **In the browser (easiest):** open https://wdeng123.github.io/patch-precedent/ . No account, no install.
+  - **Search**: type the change you plan. It matches by meaning and by words, and says so when nothing is close.
+  - **All updates**: every announcement on one timeline; filter by game, topic or title.
+  - **Games**: monthly reviews and announcements for each of the 18 games.
+  - **Check a draft**: paste your announcement; see which of five things studios do it leaves out.
+  - A briefing can be shared as a link, copied as Markdown, or printed.
 - **With Claude inside:** the same page opened as a claude.ai artifact also lets Claude judge which
   precedents are truly comparable, code the comments and write the lessons.
 - The page's data is built with `python engine/export_web.py` (from `data/corpus` into `webapp/data/`);
@@ -31,3 +33,6 @@ it back, and how it was announced. It ends with the minefields, what players acc
 - Ask: in Claude, with the plugin installed, describe the change you are planning.
 
 Corpus batch 1: 18 games, every Steam announcement they have posted, split into single changes.
+
+Search by meaning uses all-MiniLM-L6-v2 (Apache-2.0) through onnxruntime-web (MIT), in the visitor's
+browser. The vectors are built with `engine/embeddings/`. Type: Barlow (SIL Open Font License).
