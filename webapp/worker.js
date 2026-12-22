@@ -41,6 +41,7 @@ const COMMENT_GENERIC = new Set(tokens("like keep play playing get make want nee
 const NAME_RE = /(?:\b[A-Z][\w'’\-]+(?:\s+(?:of|the|and|de|du|la|von|to)\s+[A-Z][\w'’\-]+|\s+[A-Z][\w'’\-]+)*)|\b[A-Z]{2,}\b/g;
 const VERBS = new Set("Increased Decreased Reduced Added Removed Adjusted Changed Improved Fixed The A An This These Players Player We It In On For When If All Some Now New".split(" "));
 const WALKBACK_RE = /\b(?:revert\w*|roll(?:ed|ing)? back|rollback|restor\w+|undo\w*|undid|no longer|remov\w*|reduc\w*|lower\w*|optional|toggle|again|returned?|back to)\b/i;
+const AD = /\b(wishlist|trailer|teaser|twitch drops?|merch\w*|free weekend|soundtrack|(weekend|week|mystery box|effects?|microtransaction) sale|sale\b.*(starts|now|-)|giveaway|livestream|gamescom|now available for pre)/i;
 const FEEDBACK_RE = /\b(?:based on (?:your |community |player )?feedback|we(?:'|’| ha)ve heard|we heard you|you asked|thanks to your feedback|listening to|after reading|community feedback|player feedback)\b/i;
 
 let C = null;
@@ -129,7 +130,7 @@ function gameSimilarity(appid, profile) {
 async function search(spec) {
   let sem = null;
   if (spec.semantic !== false && spec.query_en) {
-    try { await loadSemantic(); sem = await semanticScores(spec.query_en, 1500); } catch (e) { sem = null; }
+    try { await loadSemantic(); sem = await meaning([spec.query_en, ...(spec.rephrased || []).slice(0, 4)]); } catch (e) { sem = null; }
   }
   const terms = spec.terms || [];
   const qtoks = tokens(spec.text).concat(...terms.map(t => tokens(t)));
@@ -145,26 +146,30 @@ async function search(spec) {
       raw.set(i, (raw.get(i) || 0) + idf * f * (K1 + 1) / (f + K1 * (1 - B + B * dl / C.avgdl)));
     }
   }
-  const semMap = new Map();
-  if (sem && sem.length) {
-    const hi = sem[0][1], lo = sem[sem.length - 1][1];
-    for (const [i, s] of sem) { semMap.set(i, (s - lo) / ((hi - lo) || 1)); if (!raw.has(i)) raw.set(i, 0); }
-  }
+  if (sem) for (let i = 0; i < C.N; i++) if (!raw.has(i) && sem.A[i] + .35 * Math.max(0, sem.P[C.ch.rows[i][0]]) > .27) raw.set(i, 0);
   if (!raw.size) return { results: [], note: "no word of the query appears in the corpus" };
   let top = 0; for (const v of raw.values()) if (v > top) top = v;
   top = top || 1;
-  const scored = [];
-  const wKey = semMap.size ? 0.5 : 1, wSem = semMap.size ? 0.9 : 0;
+  const scored = [], ads = /\b(sale|discount|shop|store|trailer|merch|cosmetic|skin|mystery box)/i.test(spec.text);
   for (const [i, s] of raw) {
     const r = C.ch.rows[i], u = C.U[r[0]];
     if (exclude.has(u.appid)) continue;
-    let sc = wKey * s / top + wSem * (semMap.get(i) || 0);
-    const low = r[2].toLowerCase();
-    sc += Math.min(0.4, 0.2 * phrases.filter(p => low.includes(p)).length);
-    if (kb && (kb & r[3])) sc += 0.25;
-    if (dirs.size && dirs.has(r[4])) sc += 0.15;
-    if (r[5] & 1) sc *= 0.3;
-    if (r[5] & 2) sc *= 0.8;
+    const low = r[2].toLowerCase(), ph = phrases.filter(p => low.includes(p)).length;
+    let sc;
+    if (sem) {
+      sc = sem.A[i] + .35 * Math.max(0, sem.P[r[0]]) + .16 * s / top + Math.min(.08, .04 * ph);
+      if (kb && (kb & r[3])) sc += .03;
+      if (dirs.size && dirs.has(r[4])) sc += .03;
+      if (r[2].length < 26) sc *= .8;           // bare headings
+      if (!ads && AD.test(u.title)) sc *= .72;  // shop and trailer posts are not changes
+      if (r[5] & 1) sc *= .6;
+    } else {
+      sc = s / top + Math.min(.4, .2 * ph);
+      if (kb && (kb & r[3])) sc += .25;
+      if (dirs.size && dirs.has(r[4])) sc += .15;
+      if (r[5] & 1) sc *= .3;
+    }
+    if (r[5] & 2) sc *= .9;
     scored.push([sc, i]);
   }
   scored.sort((a, b) => b[0] - a[0]);
@@ -179,7 +184,7 @@ async function search(spec) {
   for (const [ui, hits] of byU) {
     hits.sort((a, b) => b[0] - a[0]);
     const best = hits[0][0];
-    const keep = hits.filter(h => h[0] >= 0.6 * best).slice(0, 4);
+    const keep = hits.filter(h => h[0] >= (sem ? .78 : .6) * best).slice(0, 4);
     const u = C.U[ui];
     const sim = gameSimilarity(u.appid, profile);
     precs.push({ gid: u.gid, appid: u.appid, game: C.G.get(u.appid).name, title: u.title, date: u.date, event_type: u.type,
@@ -188,13 +193,17 @@ async function search(spec) {
       matched: keep.map(([sc, i]) => ({ ...changeObj(i), score: Math.round(sc * 1000) / 1000 })) });
   }
   precs.sort((a, b) => b.score - a.score);
+  { const t = new Set(); for (let k = 0; k < precs.length; k++) { const id = precs[k].appid + precs[k].title.replace(/[^a-z]+/gi, "").toLowerCase().slice(0, 28); if (t.has(id)) precs.splice(k--, 1); else t.add(id); if (k > 400) break; } }
   const perGame = spec.max_per_game || 3, limit = spec.limit || 30, seen = new Map(), out = [];
   for (const p of precs) {
     if ((seen.get(p.appid) || 0) >= perGame) continue;
     seen.set(p.appid, (seen.get(p.appid) || 0) + 1); out.push(p);
     if (out.length >= limit) break;
   }
-  return { results: out, semantic: !!semMap.size };
+  // how the closest announcements landed, whether or not they end up in the briefing
+  const near = precs.map(p => { const u = C.U[C.byGid.get(p.gid)], v = u.up + u.down, med = C.G.get(u.appid).median_down;
+    return v >= 50 && med ? { gid: u.gid, game: p.game, title: u.title, date: u.date, ratio: Math.round(100 * u.down / v / med) / 100, share: u.down / v } : null; }).filter(Boolean).slice(0, 40);
+  return { results: out, semantic: !!sem, near };
 }
 
 // ------------------------------------------------------------------ semantic search (English)
@@ -243,41 +252,55 @@ async function loadSemantic() {
   semLoading = (async () => {
     const root = new URL("../", C.base).href;
     postMessage({ type: "progress", label: "semantic", got: 0 });
-    const [meta, bits, vocabText] = await Promise.all([
+    const [meta, bits, posts, vocabText] = await Promise.all([
       fetch(C.base + "emb.json").then(r => r.json()),
-      fetchBytes(C.base + "emb.bin"),
+      fetchBytes(C.base + "emb.bin"), fetchBytes(C.base + "post.bin"),
       fetch(root + "model/vocab.txt").then(r => r.text())]);
     const vocab = new Map(vocabText.split("\n").map((t, i) => [t.trim(), i]));
     if (typeof ort === "undefined") importScripts(root + "vendor/ort.wasm.min.js");
     ort.env.wasm.wasmPaths = root + "vendor/"; ort.env.wasm.numThreads = 1;
     const session = await ort.InferenceSession.create(await fetchBytes(root + "model/minilm-q8.onnx"), { executionProviders: ["wasm"] });
-    SEM = { meta, bits: new Uint8Array(bits), vocab, session, mean: Float32Array.from(meta.mean) };
+    SEM = { meta, bits: new Uint8Array(bits), vocab, session, mean: Float32Array.from(meta.mean), posts: new Int8Array(posts.buffer, posts.byteOffset, posts.byteLength) };
     postMessage({ type: "progress", label: "semantic-ready", got: 1 });
     return SEM;
   })().catch(e => { semLoading = null; throw e; });
   return semLoading;
 }
-async function embedQuery(text) {
+async function embedRaw(text) {
   const S = SEM, ids = bertTokens(text, S.vocab), n = ids.length;
   const t = (a) => new ort.Tensor("int64", BigInt64Array.from(a.map(BigInt)), [1, n]);
   const out = await S.session.run({ input_ids: t(ids), attention_mask: t(ids.map(() => 1)), token_type_ids: t(ids.map(() => 0)) });
   const h = out.last_hidden_state.data, q = new Float32Array(384);
   for (let i = 0; i < n; i++) for (let d = 0; d < 384; d++) q[d] += h[i * 384 + d] / n;
   let norm = 0; for (let d = 0; d < 384; d++) norm += q[d] * q[d]; norm = Math.sqrt(norm) || 1;
-  for (let d = 0; d < 384; d++) q[d] = q[d] / norm - S.mean[d];
+  for (let d = 0; d < 384; d++) q[d] /= norm;
   return q;
 }
-async function semanticScores(text, k) {
-  const S = SEM, q = await embedQuery(text), N = S.meta.n, B = S.bits;
-  const table = new Float32Array(48 * 256);  // partial sums for each byte position and byte value
-  for (let j = 0; j < 48; j++) for (let b = 0; b < 256; b++) {
-    let s = 0; for (let x = 0; x < 8; x++) s += (b & (128 >> x)) ? q[8 * j + x] : -q[8 * j + x];
-    table[j * 256 + b] = s;
+const centred = (q, mean) => { const v = new Float32Array(384); let n = 0; for (let d = 0; d < 384; d++) { v[d] = q[d] - mean[d]; n += v[d] * v[d]; } n = Math.sqrt(n) || 1; for (let d = 0; d < 384; d++) v[d] /= n; return v; };
+// cosine of a query with every single change (from sign bits) and with every whole announcement (int8)
+function changeSims(q) {
+  const S = SEM, v = centred(q, S.mean), N = S.meta.n, B = S.bits, k = 1 / Math.sqrt(384), table = new Float32Array(48 * 256), out = new Float32Array(N);
+  for (let j = 0; j < 48; j++) for (let b = 0; b < 256; b++) { let s = 0; for (let x = 0; x < 8; x++) s += (b & (128 >> x)) ? v[8 * j + x] : -v[8 * j + x]; table[j * 256 + b] = s * k; }
+  for (let i = 0; i < N; i++) { let s = 0, o = i * 48; for (let j = 0; j < 48; j++) s += table[j * 256 + B[o + j]]; out[i] = s; }
+  return out;
+}
+function postSims(q) {
+  const S = SEM, v = centred(q, S.meta.post_mean), N = S.meta.post_n, P = S.posts, k = 1 / S.meta.post_scale, out = new Float32Array(N);
+  for (let i = 0; i < N; i++) { let s = 0, o = i * 384; for (let d = 0; d < 384; d++) s += v[d] * P[o + d]; out[i] = s * k; }
+  return out;
+}
+async function meaning(queries) {  // the best match over the query and its rephrasings; rephrasings count slightly less
+  let A = null, P = null;
+  for (let n = 0; n < queries.length; n++) {
+    const q = await embedRaw(queries[n]), a = changeSims(q), p = postSims(q), w = n ? .94 : 1;
+    if (!A) { A = a; P = p; continue; }
+    for (let i = 0; i < a.length; i++) if (a[i] * w > A[i]) A[i] = a[i] * w;
+    for (let i = 0; i < p.length; i++) if (p[i] * w > P[i]) P[i] = p[i] * w;
   }
-  const scores = new Float32Array(N);
-  for (let i = 0; i < N; i++) { let s = 0, o = i * 48; for (let j = 0; j < 48; j++) s += table[j * 256 + B[o + j]]; scores[i] = s; }
-  const idx = Array.from({ length: N }, (_, i) => i).sort((a, b) => scores[b] - scores[a]).slice(0, k);
-  return idx.map(i => [i, scores[i]]);
+  return { A, P };
+}
+async function semanticScores(text, k) {
+  const s = changeSims(await embedRaw(text)); return Array.from({ length: s.length }, (_, i) => i).sort((a, b) => s[b] - s[a]).slice(0, k).map(i => [i, s[i]]);
 }
 
 // ------------------------------------------------------------------ evidence
@@ -417,6 +440,65 @@ async function evidence(picks, terms) {
   return out;
 }
 
+// ------------------------------------------------------------------ browsing and draft check
+function mainKinds() {  // the two most common kinds of change in each announcement, as bits
+  const n = C.U.map(() => new Uint16Array(C.ch.kinds.length));
+  for (const r of C.ch.rows) for (let k = 0; k < C.ch.kinds.length; k++) if (r[3] & (1 << k)) n[r[0]][k]++;
+  return n.map(a => { const o = [...a].map((v, k) => [v, k]).filter(x => x[0]).sort((x, y) => y[0] - x[0]).slice(0, 2); return o.reduce((b, x) => b | (1 << x[1]), 0); });
+}
+async function oneUpdate(gid) {
+  const ui = C.byGid.get(gid), ids = [];
+  for (let i = 0; i < C.N; i++) if (C.ch.rows[i][0] === ui) ids.push(i);
+  const real = ids.filter(i => !(C.ch.rows[i][5] & 1) && C.ch.rows[i][2].length > 24);
+  const picked = (real.length ? real : ids).slice(0, 6);
+  const [e] = await evidence([{ gid, change_ids: picked, comment_limit: 40 }], []);
+  return { ...e, n_changes: ids.length };
+}
+const HANDLING = {  // same patterns as engine/taxonomy.py
+  advance_notice: /\b(?:in (?:an|the) upcoming (?:update|patch)|next (?:week|update|patch|month)|will be (?:changing|introduced|added|removed|coming)|we will be|we(?:'| a)re planning|heads[- ]up|ahead of|preview|test server|pts|ptb|public test|beta branch|experimental branch)\b/i,
+  optional: /\b(?:optional|opt[- ]?in|opt[- ]?out|toggle\w*|can now (?:choose|toggle|disable|turn)|setting to|in the settings|difficulty (?:option|setting)s?|you can choose|legacy (?:branch|version|mode)|beta branch)\b/i,
+  compensation: /\b(?:compensat\w*|refund\w*|for free|free of charge|gift\w*|make (?:this|it|things) right|apolog\w*|sorry|on the house|all players who|everyone who (?:owns|purchased))\b/i,
+  explanation: /\b(?:because|in order to|our goal|we want(?:ed)? to|the reason|this change|intended to|aims? to|so that|we(?:'| ha)ve (?:heard|seen|read)|feedback|data shows|we noticed)\b/i,
+  feedback_driven: /\b(?:based on (?:your |community |player )?feedback|we(?:'| ha)ve heard|we heard you|you asked|thanks to your feedback|listening to|after reading|community feedback|player feedback)\b/i };
+const EXAMPLE_OF = {  // stricter wording for the examples shown to a writer
+  advance_notice: /\b(?:starting (?:next|with|on)|(?:in|with) (?:the|our) next (?:update|patch|season)|will be (?:changing|removed|introduced)|public test|ahead of (?:time|the))\b/i,
+  optional: /\b(?:(?:is|are|now|be|remain) (?:fully |entirely |completely )?optional|opt[- ]out|you can (?:now )?(?:choose|turn (?:this|it) off|disable)|can (?:now )?be (?:toggled|disabled|turned off))\b/i,
+  compensation: /\b(?:(?:we|will) (?:be )?(?:refund|compensat)\w*|(?:receive|get|issued?) (?:a |full )*(?:refund|compensation)|we(?:'re| are) sorry|we apologi[sz]e|as (?:an apology|compensation|a thank you))\b/i,
+  explanation: /\b(?:because|our goal|the reason|we noticed|data shows)\b/i,
+  feedback_driven: /\b(?:based on (?:your|community|player) feedback|we(?:'| ha)ve heard|we heard you|you asked|thanks to your feedback)\b/i };
+const median = a => { if (!a.length) return null; a = a.slice().sort((x, y) => x - y); const m = a.length >> 1; return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; };
+let handlingStats = null;
+async function draftCheck(text) {
+  const ratio = u => { const v = u.up + u.down, med = C.G.get(u.appid).median_down; return v >= 50 && med ? u.down / v / med : null; };
+  if (!handlingStats) {
+    handlingStats = {};
+    for (const h of Object.keys(HANDLING)) {
+      const w = [], wo = [];
+      for (const u of C.U) { if (!u.is_update) continue; const r = ratio(u); if (r == null) continue; (u.handling.includes(h) ? w : wo).push(r); }
+      handlingStats[h] = { with_n: w.length, without_n: wo.length, with_median: median(w), without_median: median(wo) };
+    }
+  }
+  const norm = String(text).replace(/[\u2018\u2019]/g, "'");
+  const sents = norm.split(/(?<=[.!?])\s+|\n+/).map(x => x.trim()).filter(Boolean);
+  let sem = [];
+  try { await loadSemantic(); sem = await semanticScores(norm.slice(0, 600), 40000); } catch (e) { sem = []; }
+  const order = sem.length ? sem.map(x => x[0]) : Array.from({ length: C.N }, (_, i) => i);
+  const out = {};
+  for (const [h, rx] of Object.entries(HANDLING)) {
+    const ex = [], games = new Set();
+    for (const i of order) {
+      const r = C.ch.rows[i], t = r[2]; if (t.length < 50 || t.length > 260 || (r[5] & 1)) continue;
+      if (!EXAMPLE_OF[h].test(t.replace(/[\u2018\u2019]/g, "'"))) continue;
+      const u = C.U[r[0]], q = ratio(u); if (AD.test(u.title) || /twitch/i.test(t)) continue; if (q == null || q > 1.2 || games.has(u.appid)) continue;
+      games.add(u.appid);
+      ex.push({ text: t, game: C.G.get(u.appid).name, date: u.date, title: u.title, gid: u.gid, url: "https://store.steampowered.com/news/app/" + u.appid + "/view/" + u.gid });
+      if (ex.length >= 2) break;
+    }
+    out[h] = { found: sents.filter(x => rx.test(x)).slice(0, 3), examples: ex, stats: handlingStats[h] };
+  }
+  return out;
+}
+
 onmessage = async (e) => {
   const m = e.data;
   try {
@@ -425,6 +507,9 @@ onmessage = async (e) => {
     else if (m.type === "search") result = await search(m.spec);
     else if (m.type === "semantic") { await loadSemantic(); result = true; }
     else if (m.type === "evidence") result = await evidence(m.picks, m.terms);
+    else if (m.type === "kinds") result = { kinds: C.ch.kinds, bits: mainKinds() };
+    else if (m.type === "update") result = await oneUpdate(m.gid);
+    else if (m.type === "draft") result = await draftCheck(m.text);
     postMessage({ id: m.id, result });
   } catch (err) { postMessage({ id: m.id, error: String(err && err.message || err) }); }
 };

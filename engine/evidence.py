@@ -40,7 +40,9 @@ def _month_shift(ym, k):
 
 def review_window(corpus, appid, day):
     """Month before vs first full month after. Monthly data cannot separate events in the same month."""
-    rows = {r[0]: (r[1], r[2]) for r in (corpus.months.get(appid) or {}).get("rows", [])}
+    rows = {}
+    for r in (corpus.months.get(appid) or {}).get("rows", []):  # young games come in weekly rows: add up per month
+        a = rows.get(r[0], (0, 0)); rows[r[0]] = (a[0] + r[1], a[1] + r[2])
     if not rows:
         return None
     ym = day.strftime("%Y-%m")

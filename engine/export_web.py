@@ -52,7 +52,12 @@ def main(corpus, out, max_comments=150, max_text=300):
               open(os.path.join(out, "changes.json"), "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
     json.dump(g_out, open(os.path.join(out, "games.json"), "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
     months = json.load(open(os.path.join(corpus, "months.json")))
-    json.dump({k: v["rows"] for k, v in months.items()}, open(os.path.join(out, "months.json"), "w"), separators=(",", ":"))
+    def by_month(rows):  # Steam returns weekly rows for young games: add them up per month
+        out = {}
+        for k, up, down in rows:
+            a = out.setdefault(k, [0, 0]); a[0] += up; a[1] += down
+        return [[k, a[0], a[1]] for k, a in sorted(out.items())]
+    json.dump({k: by_month(v["rows"]) for k, v in months.items()}, open(os.path.join(out, "months.json"), "w"), separators=(",", ":"))
     players = json.load(open(os.path.join(corpus, "players.json")))
     json.dump(players, open(os.path.join(out, "players.json"), "w"), separators=(",", ":"))
     meta = json.load(open(os.path.join(corpus, "meta.json")))
